@@ -193,3 +193,30 @@ class TestEventAggregator:
 
         dates = [e["date"] for e in events]
         assert dates == sorted(dates)
+
+
+class TestWeatherClient:
+    """Test suite for weather client."""
+
+    def test_init_creates_cache_dir(self, tmp_path: Path) -> None:
+        from volume_forecast.external_data.weather import WeatherClient
+
+        cache_dir = tmp_path / "weather_cache"
+        client = WeatherClient(cache_dir=cache_dir)
+        assert cache_dir.exists()
+
+    def test_fetch_weather_uses_cache(self, tmp_path: Path) -> None:
+        from volume_forecast.external_data.weather import WeatherClient
+
+        client = WeatherClient(cache_dir=tmp_path)
+        # Pre-populate cache
+        cache_key = "weather_2024-01-01_2024-01-07"
+        records = [
+            {"date": "2024-01-01", "temperature": 5.0, "rainfall_mm": 1.2},
+            {"date": "2024-01-02", "temperature": 6.0, "rainfall_mm": 0.0},
+        ]
+        client.save_to_cache(cache_key, {"records": records})
+
+        result = client.fetch_weather(date(2024, 1, 1), date(2024, 1, 7))
+        assert len(result) == 2
+        assert result[0]["temperature"] == 5.0

@@ -72,6 +72,10 @@ CUSTOMER_SEGMENTS: Final[dict[str, dict]] = {
 BASE_DAILY_LOGINS: Final[int] = 50000
 BASE_DAILY_DEPOSITS: Final[int] = 8000
 BASE_DAILY_DEPOSIT_VOLUME_GBP: Final[int] = 250000
+BASE_DAILY_AD_SPEND_GBP: Final[int] = 5000
+BASE_DAILY_PROMO_CREDITS: Final[int] = 1000
+BASE_DAILY_REGISTRATIONS: Final[int] = 500
+BASE_DAILY_ACTIVE_USERS: Final[int] = 25000
 
 # Seasonal multipliers (month 1-12)
 MONTHLY_MULTIPLIERS: Final[dict[int, float]] = {
@@ -95,3 +99,14 @@ COL_LOGINS: Final[str] = "daily_logins"
 COL_DEPOSITS: Final[str] = "daily_deposits"
 COL_DEPOSIT_VOLUME: Final[str] = "daily_deposit_volume_gbp"
 COL_REGISTRATIONS: Final[str] = "daily_registrations"
+COL_AD_SPEND: Final[str] = "daily_ad_spend"
+COL_PROMO_CREDITS: Final[str] = "daily_promo_credits"
+COL_ACTIVE_USERS: Final[str] = "daily_active_users"
+
+# Weather-related constants
+RAINFALL_THRESHOLD_MM: Final[float] = 2.0
+COLD_TEMPERATURE_C: Final[float] = 5.0
+HOT_TEMPERATURE_C: Final[float] = 25.0
+UK_AVG_DAILY_RAINFALL_MM: Final[float] = 2.0
+UK_WINTER_TEMP_C: Final[float] = 5.0
+UK_SUMMER_TEMP_C: Final[float] = 20.0

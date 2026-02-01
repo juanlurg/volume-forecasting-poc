@@ -2,6 +2,7 @@
 
 from datetime import date
 
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -384,3 +385,95 @@ class TestFeaturePipeline:
 
         # Verify lag values are correct
         assert result["daily_registrations_lag_1"].iloc[1] == df["daily_registrations"].iloc[0]
+
+
+class TestWeatherFeatures:
+    """Test suite for weather features."""
+
+    @pytest.fixture
+    def sample_df(self) -> pd.DataFrame:
+        return pd.DataFrame({
+            "date": pd.date_range("2024-01-01", periods=60, freq="D"),
+            "value": range(60),
+        })
+
+    @pytest.fixture
+    def df_with_weather(self) -> pd.DataFrame:
+        return pd.DataFrame({
+            "date": pd.date_range("2024-01-01", periods=30, freq="D"),
+            "temperature": [3.0] * 10 + [15.0] * 10 + [27.0] * 10,
+            "rainfall_mm": [0.0] * 10 + [5.0] * 10 + [1.0] * 10,
+        })
+
+    def test_generates_synthetic_weather(self, sample_df: pd.DataFrame) -> None:
+        from volume_forecast.features.weather import WeatherFeatures
+
+        transformer = WeatherFeatures(date_column="date")
+        result = transformer.fit_transform(sample_df)
+
+        assert "temperature" in result.columns
+        assert "rainfall_mm" in result.columns
+        assert "is_rainy_day" in result.columns
+        assert "is_cold_day" in result.columns
+        assert "is_hot_day" in result.columns
+
+    def test_uses_existing_weather_columns(self, df_with_weather: pd.DataFrame) -> None:
+        from volume_forecast.features.weather import WeatherFeatures
+
+        transformer = WeatherFeatures(date_column="date")
+        result = transformer.fit_transform(df_with_weather)
+
+        # Should use the provided values, not generate synthetic
+        assert result["temperature"].iloc[0] == 3.0
+        assert result["rainfall_mm"].iloc[15] == 5.0
+
+    def test_binary_features_correct(self, df_with_weather: pd.DataFrame) -> None:
+        from volume_forecast.features.weather import WeatherFeatures
+
+        transformer = WeatherFeatures(date_column="date")
+        result = transformer.fit_transform(df_with_weather)
+
+        # Cold days (temp < 5C): first 10 rows
+        assert result["is_cold_day"].iloc[0] == 1
+        assert result["is_cold_day"].iloc[15] == 0
+
+        # Hot days (temp > 25C): last 10 rows
+        assert result["is_hot_day"].iloc[25] == 1
+        assert result["is_hot_day"].iloc[0] == 0
+
+        # Rainy days (rainfall > 2mm): middle 10 rows
+        assert result["is_rainy_day"].iloc[15] == 1
+        assert result["is_rainy_day"].iloc[0] == 0
+
+    def test_get_feature_names(self, sample_df: pd.DataFrame) -> None:
+        from volume_forecast.features.weather import WeatherFeatures
+
+        transformer = WeatherFeatures(date_column="date")
+        transformer.fit_transform(sample_df)
+        names = transformer.get_feature_names()
+
+        assert len(names) == 5
+        assert "temperature" in names
+        assert "is_rainy_day" in names
+
+    def test_pipeline_with_weather(self) -> None:
+        from volume_forecast.features.pipeline import FeaturePipeline
+
+        df = pd.DataFrame({
+            "date": pd.date_range("2024-01-01", periods=60, freq="D"),
+            "daily_logins": range(1000, 1060),
+            "daily_deposits": range(100, 160),
+        })
+
+        pipeline = FeaturePipeline(
+            date_column="date",
+            target_columns=["daily_logins"],
+            include_weather=True,
+        )
+        result = pipeline.fit_transform(df)
+
+        assert "temperature" in result.columns
+        assert "is_rainy_day" in result.columns
+        assert "is_cold_day" in result.columns
+        feature_names = pipeline.get_feature_names()
+        assert "temperature" in feature_names

@@ -5,6 +5,7 @@ from volume_forecast.external_data.base import BaseAPIClient
 from volume_forecast.external_data.football import FootballClient
 from volume_forecast.external_data.holidays import UKHolidaysClient
 from volume_forecast.external_data.static_events import StaticEventsCalendar
+from volume_forecast.external_data.weather import WeatherClient
 
 __all__ = [
     "BaseAPIClient",
@@ -12,4 +13,5 @@ __all__ = [
     "FootballClient",
     "StaticEventsCalendar",
     "EventAggregator",
+    "WeatherClient",
 ]

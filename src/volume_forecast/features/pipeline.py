@@ -10,6 +10,7 @@ from volume_forecast.features.events import EventFeatures
 from volume_forecast.features.lags import LagFeatures
 from volume_forecast.features.rolling import RollingFeatures
 from volume_forecast.features.temporal import TemporalFeatures
+from volume_forecast.features.weather import WeatherFeatures
 
 
 class FeaturePipeline(BaseTransformer):
@@ -25,6 +26,7 @@ class FeaturePipeline(BaseTransformer):
         cyclical: bool = True,
         include_events: bool = False,
         include_football: bool = True,
+        include_weather: bool = False,
         events_cache_dir: Path | None = None,
     ) -> None:
         """Initialize the feature pipeline.
@@ -38,6 +40,7 @@ class FeaturePipeline(BaseTransformer):
             cyclical: Whether to add cyclical temporal features.
             include_events: Whether to add event features.
             include_football: Whether to include football data in events.
+            include_weather: Whether to add weather features.
             events_cache_dir: Cache directory for event API responses.
         """
         super().__init__()
@@ -49,6 +52,7 @@ class FeaturePipeline(BaseTransformer):
         self.cyclical = cyclical
         self.include_events = include_events
         self.include_football = include_football
+        self.include_weather = include_weather
         self.events_cache_dir = events_cache_dir
 
         # Initialize transformers
@@ -68,6 +72,12 @@ class FeaturePipeline(BaseTransformer):
                 include_football=include_football,
                 cache_dir=events_cache_dir,
             )
+        self._weather: WeatherFeatures | None = None
+        if include_weather:
+            self._weather = WeatherFeatures(
+                date_column=date_column,
+                cache_dir=events_cache_dir,
+            )
         self._all_feature_names: list[str] = []
 
     def fit(self, df: pd.DataFrame, y: pd.Series | None = None) -> Self:
@@ -85,6 +95,8 @@ class FeaturePipeline(BaseTransformer):
         self._rolling.fit(df)
         if self._events is not None:
             self._events.fit(df)
+        if self._weather is not None:
+            self._weather.fit(df)
         self._is_fitted = True
         return self
 
@@ -105,6 +117,8 @@ class FeaturePipeline(BaseTransformer):
         df = self._rolling.transform(df)
         if self._events is not None:
             df = self._events.transform(df)
+        if self._weather is not None:
+            df = self._weather.transform(df)
 
         # Collect feature names
         self._all_feature_names = (
@@ -114,6 +128,8 @@ class FeaturePipeline(BaseTransformer):
         )
         if self._events is not None:
             self._all_feature_names.extend(self._events.get_feature_names())
+        if self._weather is not None:
+            self._all_feature_names.extend(self._weather.get_feature_names())
 
         return df
 
@@ -140,5 +156,6 @@ class FeaturePipeline(BaseTransformer):
             "cyclical": self.cyclical,
             "include_events": self.include_events,
             "include_football": self.include_football,
+            "include_weather": self.include_weather,
             "events_cache_dir": self.events_cache_dir,
         }

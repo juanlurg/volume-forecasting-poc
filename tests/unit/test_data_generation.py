@@ -54,6 +54,12 @@ class TestVolumeGenerator:
         assert "daily_logins" in df.columns
         assert "daily_deposits" in df.columns
         assert "daily_deposit_volume_gbp" in df.columns
+        assert "daily_ad_spend" in df.columns
+        assert "daily_promo_credits" in df.columns
+        assert "daily_registrations" in df.columns
+        assert "daily_active_users" in df.columns
+        assert "temperature" in df.columns
+        assert "rainfall_mm" in df.columns
 
     def test_generates_correct_length(self) -> None:
         """Should generate correct number of rows."""
@@ -96,3 +102,35 @@ class TestVolumeGenerator:
         assert (df["daily_logins"] > 0).all()
         assert (df["daily_deposits"] > 0).all()
         assert (df["daily_deposit_volume_gbp"] > 0).all()
+        assert (df["daily_ad_spend"] > 0).all()
+        assert (df["daily_promo_credits"] > 0).all()
+        assert (df["daily_registrations"] > 0).all()
+        assert (df["daily_active_users"] > 0).all()
+
+    def test_active_users_correlated_with_logins(self) -> None:
+        """Active users should be highly correlated with logins."""
+        from volume_forecast.data_generation.generator import VolumeGenerator
+
+        gen = VolumeGenerator(seed=42)
+        df = gen.generate(
+            start_date=date(2024, 1, 1),
+            end_date=date(2024, 12, 31),
+        )
+
+        corr = df["daily_logins"].corr(df["daily_active_users"])
+        assert corr > 0.8
+
+    def test_weather_has_seasonal_pattern(self) -> None:
+        """Temperature should be higher in summer than winter."""
+        from volume_forecast.data_generation.generator import VolumeGenerator
+
+        gen = VolumeGenerator(seed=42)
+        df = gen.generate(
+            start_date=date(2024, 1, 1),
+            end_date=date(2024, 12, 31),
+        )
+
+        df["month"] = pd.to_datetime(df["date"]).dt.month
+        winter_temp = df[df["month"].isin([12, 1, 2])]["temperature"].mean()
+        summer_temp = df[df["month"].isin([6, 7, 8])]["temperature"].mean()
+        assert summer_temp > winter_temp
