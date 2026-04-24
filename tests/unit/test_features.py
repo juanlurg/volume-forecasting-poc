@@ -1,6 +1,6 @@
 """Tests for feature engineering module."""
 
-from datetime import date
+from datetime import date, timedelta
 
 import numpy as np
 import pandas as pd
@@ -477,3 +477,379 @@ class TestWeatherFeatures:
         assert "is_cold_day" in result.columns
         feature_names = pipeline.get_feature_names()
         assert "temperature" in feature_names
+
+
+class TestRollingLeakageRegression:
+    """Regression: the rolling window must not include the current row."""
+
+    def test_rolling_mean_excludes_current_row(self) -> None:
+        from volume_forecast.features.rolling import RollingFeatures
+
+        values = [10.0] * 30
+        spike_idx = 20
+        values[spike_idx] = 1000.0
+        df = pd.DataFrame({
+            "date": pd.date_range("2024-01-01", periods=30, freq="D"),
+            "daily_logins": values,
+        })
+        transformer = RollingFeatures(
+            columns=["daily_logins"], windows=[7], stats=["mean"]
+        )
+        result = transformer.fit_transform(df)
+
+        # The spike is at index 20. Its rolling_mean_7 must see indices 13..19
+        # only — all 10.0 — giving a mean of 10.0, NOT ~151 (which would be
+        # the leaky value including the spike itself).
+        assert result["daily_logins_rolling_mean_7"].iloc[spike_idx] == 10.0
+
+    def test_rolling_mean_nan_at_start(self) -> None:
+        from volume_forecast.features.rolling import RollingFeatures
+
+        df = pd.DataFrame({
+            "date": pd.date_range("2024-01-01", periods=30, freq="D"),
+            "daily_logins": [100.0] * 30,
+        })
+        transformer = RollingFeatures(
+            columns=["daily_logins"], windows=[7], stats=["mean"]
+        )
+        result = transformer.fit_transform(df)
+
+        # Row 0 has no prior values to roll over — must be NaN.
+        assert pd.isna(result["daily_logins_rolling_mean_7"].iloc[0])
+
+    def test_ewma_leakage_safe(self) -> None:
+        from volume_forecast.features.rolling import RollingFeatures
+
+        values = [10.0] * 20 + [1000.0] * 10
+        df = pd.DataFrame({
+            "date": pd.date_range("2024-01-01", periods=30, freq="D"),
+            "daily_logins": values,
+        })
+        transformer = RollingFeatures(
+            columns=["daily_logins"],
+            windows=[7],
+            stats=["mean"],
+            ewma_halflives=[7],
+        )
+        result = transformer.fit_transform(df)
+
+        # At index 20 — where the spike starts — the EWMA only sees prior
+        # (all 10.0) values, so it must equal 10.0.
+        assert abs(result["daily_logins_ewma_hl7"].iloc[20] - 10.0) < 1e-9
+
+    def test_same_dow_rolling(self) -> None:
+        from volume_forecast.features.rolling import RollingFeatures
+
+        # 8 Saturdays in the series, value = 50 + day index so each Saturday
+        # has a different value. same_dow_mean_last_4 for the 8th Saturday
+        # should be the mean of Saturdays 4..7 (the previous four).
+        df = pd.DataFrame({
+            "date": pd.date_range("2024-01-01", periods=60, freq="D"),
+            "daily_logins": [float(i) for i in range(60)],
+        })
+        transformer = RollingFeatures(
+            columns=["daily_logins"],
+            windows=[7],
+            stats=["mean"],
+            same_dow_lookback=4,
+        )
+        result = transformer.fit_transform(df)
+
+        col = "daily_logins_same_dow_mean_last_4"
+        assert col in result.columns
+        # 2024-01-06 was a Saturday (first Saturday).
+        saturdays = df[df["date"].dt.dayofweek == 5].index.tolist()
+        # Check the last Saturday row: mean of prior 4 Saturdays (not itself).
+        last_sat = saturdays[-1]
+        prior_four = saturdays[-5:-1]
+        expected = df["daily_logins"].iloc[prior_four].mean()
+        assert abs(result[col].iloc[last_sat] - expected) < 1e-9
+
+
+class TestLagFeaturesExtended:
+    """New lag behaviours: sort guard, diff, ratio, skip-if-too-short."""
+
+    def test_sorts_unsorted_input(self) -> None:
+        from volume_forecast.features.lags import LagFeatures
+
+        df = pd.DataFrame({
+            "date": pd.to_datetime(
+                ["2024-01-03", "2024-01-01", "2024-01-02", "2024-01-04"]
+            ),
+            "daily_logins": [300, 100, 200, 400],
+        })
+        transformer = LagFeatures(columns=["daily_logins"], lags=[1])
+        result = transformer.fit_transform(df)
+
+        # After sort, dates are increasing and lag_1 at row 1 must equal the
+        # value from row 0 (which is the value for 2024-01-01).
+        assert list(result["date"].dt.day) == [1, 2, 3, 4]
+        assert result["daily_logins_lag_1"].iloc[1] == 100
+
+    def test_diff_and_ratio_features(self) -> None:
+        from volume_forecast.features.lags import LagFeatures
+
+        df = pd.DataFrame({
+            "date": pd.date_range("2024-01-01", periods=20, freq="D"),
+            "daily_logins": [float(i + 1) for i in range(20)],
+        })
+        transformer = LagFeatures(
+            columns=["daily_logins"],
+            lags=[1],
+            diff_lags=[7],
+            ratio_lags=[7],
+        )
+        result = transformer.fit_transform(df)
+
+        assert "daily_logins_lag_diff_7" in result.columns
+        assert "daily_logins_lag_ratio_7" in result.columns
+        # diff_7 at index 10: value(10) - value(3) = 11 - 4 = 7.
+        assert result["daily_logins_lag_diff_7"].iloc[10] == 7.0
+        # ratio_7 at index 10: 11 / (4 + eps) ≈ 2.75.
+        assert abs(result["daily_logins_lag_ratio_7"].iloc[10] - 11 / 4) < 1e-3
+
+    def test_skips_lag_longer_than_series(self, caplog) -> None:
+        from volume_forecast.features.lags import LagFeatures
+
+        df = pd.DataFrame({
+            "date": pd.date_range("2024-01-01", periods=10, freq="D"),
+            "daily_logins": range(10),
+        })
+        transformer = LagFeatures(columns=["daily_logins"], lags=[1, 364])
+        result = transformer.fit_transform(df)
+
+        assert "daily_logins_lag_1" in result.columns
+        assert "daily_logins_lag_364" not in result.columns
+
+
+class TestTemporalExtras:
+    """New temporal features: BST, school holiday, football season, etc."""
+
+    def test_is_bst_summer(self) -> None:
+        from volume_forecast.features.temporal import TemporalFeatures
+
+        df = pd.DataFrame({"date": pd.to_datetime(["2024-06-15"])})
+        transformer = TemporalFeatures(date_column="date")
+        result = transformer.fit_transform(df)
+
+        assert result["is_bst"].iloc[0] == 1
+
+    def test_is_bst_winter(self) -> None:
+        from volume_forecast.features.temporal import TemporalFeatures
+
+        df = pd.DataFrame({"date": pd.to_datetime(["2024-01-15"])})
+        transformer = TemporalFeatures(date_column="date")
+        result = transformer.fit_transform(df)
+
+        assert result["is_bst"].iloc[0] == 0
+
+    def test_dst_transition_week(self) -> None:
+        from volume_forecast.features.temporal import TemporalFeatures
+
+        # Last Sunday of March 2024 is 2024-03-31 → transition week Mon-Sun.
+        df = pd.DataFrame({"date": pd.to_datetime(["2024-03-31", "2024-04-08"])})
+        transformer = TemporalFeatures(date_column="date")
+        result = transformer.fit_transform(df)
+
+        assert result["is_dst_transition_week"].iloc[0] == 1
+        assert result["is_dst_transition_week"].iloc[1] == 0
+
+    def test_school_holiday(self) -> None:
+        from volume_forecast.features.temporal import TemporalFeatures
+
+        df = pd.DataFrame({
+            "date": pd.to_datetime(["2024-08-01", "2024-09-15"])
+        })
+        transformer = TemporalFeatures(date_column="date")
+        result = transformer.fit_transform(df)
+
+        # Aug 1 is summer school holidays.
+        assert result["is_school_holiday"].iloc[0] == 1
+        # Sep 15 is term time.
+        assert result["is_school_holiday"].iloc[1] == 0
+
+    def test_football_season_active(self) -> None:
+        from volume_forecast.features.temporal import TemporalFeatures
+
+        df = pd.DataFrame({
+            "date": pd.to_datetime(["2024-09-15", "2024-07-15"])
+        })
+        transformer = TemporalFeatures(date_column="date")
+        result = transformer.fit_transform(df)
+
+        assert result["is_football_season_active"].iloc[0] == 1
+        assert result["is_football_season_active"].iloc[1] == 0
+
+    def test_week_of_month_and_quarter(self) -> None:
+        from volume_forecast.features.temporal import TemporalFeatures
+
+        df = pd.DataFrame({
+            "date": pd.to_datetime(["2024-01-01", "2024-01-08", "2024-04-30"])
+        })
+        transformer = TemporalFeatures(date_column="date")
+        result = transformer.fit_transform(df)
+
+        assert result["week_of_month"].iloc[0] == 1
+        assert result["week_of_month"].iloc[1] == 2
+        assert result["quarter"].iloc[0] == 1
+        assert result["quarter"].iloc[2] == 2
+
+
+class TestNamedEventFeatures:
+    """Named UK betting fixture flags + distance + festival day-of-N."""
+
+    @pytest.fixture
+    def sample_df(self) -> pd.DataFrame:
+        # A window that spans Cheltenham (2024-03-12..15) and Grand National
+        # (2024-04-13).
+        return pd.DataFrame({
+            "date": pd.date_range("2024-03-01", "2024-04-30", freq="D"),
+            "daily_logins": range(61),
+        })
+
+    def test_grand_national_flag(self, sample_df: pd.DataFrame) -> None:
+        from volume_forecast.features.named_events import NamedEventFeatures
+
+        result = NamedEventFeatures(date_column="date").fit_transform(sample_df)
+        gn_row = result[result["date"] == "2024-04-13"].iloc[0]
+
+        assert gn_row["is_grand_national"] == 1
+        assert gn_row["is_aintree_festival"] == 1
+        assert gn_row["days_to_grand_national"] == 0
+        assert abs(gn_row["exp_decay_to_grand_national"] - 1.0) < 1e-9
+
+    def test_cheltenham_gold_cup_day(self, sample_df: pd.DataFrame) -> None:
+        from volume_forecast.features.named_events import NamedEventFeatures
+
+        result = NamedEventFeatures(date_column="date").fit_transform(sample_df)
+        gc_row = result[result["date"] == "2024-03-15"].iloc[0]
+
+        assert gc_row["is_cheltenham_gold_cup"] == 1
+        assert gc_row["is_cheltenham_day"] == 1
+        assert gc_row["cheltenham_day_of_festival"] == 4
+        assert gc_row["days_to_cheltenham"] == 0
+
+    def test_days_to_grand_national_countdown(self, sample_df: pd.DataFrame) -> None:
+        from volume_forecast.features.named_events import NamedEventFeatures
+
+        result = NamedEventFeatures(date_column="date").fit_transform(sample_df)
+        pre_row = result[result["date"] == "2024-04-10"].iloc[0]
+
+        assert pre_row["is_grand_national"] == 0
+        assert pre_row["days_to_grand_national"] == 3
+
+    def test_aintree_day_of_festival(self, sample_df: pd.DataFrame) -> None:
+        from volume_forecast.features.named_events import NamedEventFeatures
+
+        result = NamedEventFeatures(date_column="date").fit_transform(sample_df)
+        # Aintree 2024: Thu 11 = day 1, Fri 12 = day 2, Sat 13 (GN) = day 3.
+        day1 = result[result["date"] == "2024-04-11"].iloc[0]
+        day2 = result[result["date"] == "2024-04-12"].iloc[0]
+        day3 = result[result["date"] == "2024-04-13"].iloc[0]
+
+        assert day1["aintree_day_of_festival"] == 1
+        assert day2["aintree_day_of_festival"] == 2
+        assert day3["aintree_day_of_festival"] == 3
+
+    def test_outside_window_zero_flags(self, sample_df: pd.DataFrame) -> None:
+        from volume_forecast.features.named_events import NamedEventFeatures
+
+        result = NamedEventFeatures(date_column="date").fit_transform(sample_df)
+        quiet_row = result[result["date"] == "2024-03-20"].iloc[0]
+
+        assert quiet_row["is_grand_national"] == 0
+        assert quiet_row["is_cheltenham_gold_cup"] == 0
+        assert quiet_row["cheltenham_day_of_festival"] == 0
+
+    def test_distance_features_present(self, sample_df: pd.DataFrame) -> None:
+        from volume_forecast.features.named_events import NamedEventFeatures
+
+        transformer = NamedEventFeatures(date_column="date")
+        result = transformer.fit_transform(sample_df)
+
+        for col in [
+            "days_to_next_major_event",
+            "days_since_last_major_event",
+            "exp_decay_to_next_major",
+            "exp_decay_to_cheltenham",
+        ]:
+            assert col in result.columns
+
+
+class TestBankHolidayDistanceFeatures:
+    """Pre-fetched bank-holiday proximity features."""
+
+    def test_days_to_and_since(self) -> None:
+        from volume_forecast.features.bank_holiday_distance import (
+            BankHolidayDistanceFeatures,
+        )
+
+        df = pd.DataFrame({
+            "date": pd.to_datetime(
+                ["2024-12-23", "2024-12-24", "2024-12-25", "2024-12-27"]
+            )
+        })
+        bh = {date(2024, 12, 25), date(2024, 12, 26)}
+        transformer = BankHolidayDistanceFeatures(
+            bank_holidays=bh, date_column="date"
+        )
+        result = transformer.fit_transform(df)
+
+        assert result["days_to_next_bank_holiday"].iloc[0] == 2
+        assert result["days_to_next_bank_holiday"].iloc[2] == 0
+        assert result["days_since_last_bank_holiday"].iloc[3] == 1
+
+    def test_friday_before_bank_holiday(self) -> None:
+        from volume_forecast.features.bank_holiday_distance import (
+            BankHolidayDistanceFeatures,
+        )
+
+        # 2024-05-03 is a Friday. 2024-05-06 (Monday) is Early May bank holiday.
+        df = pd.DataFrame({"date": pd.to_datetime(["2024-05-03", "2024-05-02"])})
+        bh = {date(2024, 5, 6)}
+        transformer = BankHolidayDistanceFeatures(
+            bank_holidays=bh, date_column="date"
+        )
+        result = transformer.fit_transform(df)
+
+        assert result["is_friday_before_bank_holiday"].iloc[0] == 1
+        assert result["is_friday_before_bank_holiday"].iloc[1] == 0
+
+
+class TestInteractionFeatures:
+    """Crossed features referencing already-engineered columns."""
+
+    def test_major_event_x_saturday(self) -> None:
+        from volume_forecast.features.interactions import InteractionFeatures
+
+        df = pd.DataFrame({
+            "date": pd.to_datetime(["2024-04-13", "2024-04-10"]),
+            "event_importance": [4, 2],
+            "day_of_week": [5, 2],
+        })
+        result = InteractionFeatures().fit_transform(df)
+
+        assert result["is_major_event_x_saturday"].iloc[0] == 1
+        assert result["is_major_event_x_saturday"].iloc[1] == 0
+
+    def test_skips_when_source_missing(self) -> None:
+        from volume_forecast.features.interactions import InteractionFeatures
+
+        df = pd.DataFrame({
+            "date": pd.to_datetime(["2024-04-13"]),
+            "day_of_week": [5],
+        })
+        transformer = InteractionFeatures()
+        result = transformer.fit_transform(df)
+
+        # event_importance missing → major_event_x_saturday should be skipped.
+        assert "is_major_event_x_saturday" not in result.columns
+        # Still produces a valid (possibly empty) feature-name list.
+        assert isinstance(transformer.get_feature_names(), list)
+
+
+# NOTE: The static event calendar covers 2023-2025. When extending beyond
+# 2025, add new entries to the dated dicts in
+# `src/volume_forecast/external_data/static_events.py` (GRAND_NATIONAL_DATES,
+# CHELTENHAM_FESTIVAL_DATES, AINTREE_FESTIVAL_DATES, ROYAL_ASCOT_DATES,
+# EPSOM_DERBY_DATES, FA_CUP_FINAL_DATES, etc.).

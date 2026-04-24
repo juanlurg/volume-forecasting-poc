@@ -39,6 +39,10 @@ class EventAggregator:
         include_racing: bool = True,
         include_tennis: bool = True,
         include_boxing: bool = True,
+        include_rugby: bool = True,
+        include_golf: bool = True,
+        include_motorsport: bool = True,
+        include_darts: bool = True,
     ) -> list[dict[str, Any]]:
         """Get all events in a date range.
 
@@ -46,10 +50,14 @@ class EventAggregator:
             start_date: Start of range.
             end_date: End of range.
             include_holidays: Include UK bank holidays.
-            include_football: Include football matches (requires API).
+            include_football: Include football matches (API + cup finals).
             include_racing: Include horse racing events.
             include_tennis: Include tennis Grand Slams.
             include_boxing: Include boxing/UFC events.
+            include_rugby: Include rugby (Six Nations, Autumn Ints, RWC).
+            include_golf: Include golf (The Open, Ryder Cup).
+            include_motorsport: Include motorsport (British GP).
+            include_darts: Include darts (PDC World Final).
 
         Returns:
             List of events sorted by date.
@@ -76,16 +84,23 @@ class EventAggregator:
             except Exception:
                 pass  # Continue without football if fetch fails
 
-        # Static events
+        # Static events — now covers racing, tennis, boxing, football finals,
+        # rugby, golf, motorsport, darts. Filter by type flags.
+        type_to_flag = {
+            "racing": include_racing,
+            "tennis": include_tennis,
+            "boxing": include_boxing,
+            "football": include_football,
+            "rugby": include_rugby,
+            "golf": include_golf,
+            "motorsport": include_motorsport,
+            "darts": include_darts,
+        }
         static_events = self.static_calendar.get_events_in_range(
             start_date, end_date
         )
         for event in static_events:
-            if event["event_type"] == "racing" and include_racing:
-                events.append(event)
-            elif event["event_type"] == "tennis" and include_tennis:
-                events.append(event)
-            elif event["event_type"] == "boxing" and include_boxing:
+            if type_to_flag.get(event["event_type"], False):
                 events.append(event)
 
         # Sort by date and deduplicate
